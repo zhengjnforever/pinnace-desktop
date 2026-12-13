@@ -1,0 +1,15 @@
+# How the generated Swift spells the codec's types. Integer is a count or an index, Int in Swift; CgRect is a WireRect
+# that Swift keeps as a CGRect, with the conversions in Packages/PinnaceCore/Sources/PinnaceCore/WireRect.swift.
+[bindings.swift]
+generate_case_iterable_conformance = true
+
+[bindings.swift.custom_types.Integer]
+type_name = "Int"
+lift = "Int({})"
+lower = "Int64({})"
+
+[bindings.swift.custom_types.CgRect]
+type_name = "CGRect"
+imports = ["CoreGraphics"]
+lift = "{}.rect"
+lower = "WireRect({})"

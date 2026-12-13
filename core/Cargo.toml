@@ -1,0 +1,46 @@
+[package]
+name = "pinnace-core"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "The shared core of the Pinnace protocol, version 1"
+repository = "https://pinnace.app"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+blake2 = "0.10"
+bytes = "1.12.2"
+poly1305 = "0.8"
+subtle = "2.6"
+flate2 = "1.1.11"
+h2 = "0.4"
+hex = "0.4.3"
+http = "1.2"
+log = "0.4.35"
+rand = "0.9.5"
+# Neither quinn nor rustls logs: once the app's log sink sets the log level to trace for ICE, every quinn event and span
+# of every packet would go through the logger too.
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem"] }
+ring = "0.17.14"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# For IP_BOUND_IF, which nix 0.26 has no safe call for; the crate forbids unsafe code.
+socket2 = { version = "0.6.5", features = ["all"] }
+stun = "0.17.3"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "macros"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+url = "2.5"
+webpki-roots = "0.26"
+webrtc-ice = "0.17.3"
+webrtc-util = "0.17.3"
+x25519-dalek = { version = "2.0", default-features = false, features = ["static_secrets", "zeroize"] }
+x509-parser = "0.18.1"
+zeroize = "1.8"
+
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.26.4", default-features = false, features = ["net", "resource"] }

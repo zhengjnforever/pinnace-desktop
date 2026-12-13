@@ -1,0 +1,7 @@
+[workspace]
+resolver = "3"
+members = ["core", "core/ffi", "client"]
+
+[patch.crates-io]
+nix = { path = "core/vendor/nix" }
+webrtc-ice = { path = "core/vendor/webrtc-ice" }
