@@ -1,11 +1,13 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 
+mod cloudflare;
 mod config;
 mod discovery;
 mod keymap;
 mod media;
 mod session;
 mod ui;
+mod updater;
 
 use std::fs;
 use std::sync::Arc;

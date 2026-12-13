@@ -7,7 +7,7 @@
 - **100% 原生协议兼容**：直接复用 `PinnaceHost` 开源的 `pinnace-core` / `pinnace-ffi`（Apache-2.0），支持 TLS 1.3 后量子混合密钥交换 (`X25519MLKEM768`)、QUIC 低延迟传输与 TCP 自动回退。
 - **硬件加速视频 + 系统声音**：HEVC（macOS VideoToolbox / Windows D3D11VA 硬解 + 自动软解兜底）与 AAC-ELD 48kHz 立体声实时同步。
 - **桌面级键鼠与剪贴板**：支持窗口拉伸自动调整 Mac 虚拟屏分辨率、Windows `Ctrl ↔ ⌘` 快捷键互换、中文输入法直通、双向剪贴板同步、远程解锁黑屏 Mac。
-- **局域网发现 + 远程直连**：支持局域网自动发现（`_pinnace._tcp`）、手动 IP 连接，以及内置用户态 Tailscale / Headscale（免装系统 VPN）。
+- **全方式连接**：支持局域网自动发现（`_pinnace._tcp`）与手动 IP 直连、**Cloudflare 跨网远控**（OAuth PKCE 登录 / API Token + D1 信箱 + Realtime TURN + P2P 打洞，与 Mac 端 PinnaceHost 原生互通）、以及内置用户态 **Tailscale / Headscale**（免装系统 VPN）。
 
 ## 使用方法
 

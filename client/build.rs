@@ -1,9 +1,22 @@
 use std::env;
 use std::path::PathBuf;
+use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=csrc/media_decoder.c");
     println!("cargo:rerun-if-env-changed=FFMPEG_DIR");
+    println!("cargo:rerun-if-changed=../.git/HEAD");
+
+    let git_sha = Command::new("git")
+        .args(["rev-parse", "--short=7", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "dev".to_owned());
+    println!("cargo:rustc-env=PINNACE_GIT_SHA={git_sha}");
 
     let mut build = cc::Build::new();
     build.file("csrc/media_decoder.c");

@@ -7,6 +7,8 @@ use directories::ProjectDirs;
 use pinnace_core::identity::Identity;
 use serde::{Deserialize, Serialize};
 
+use crate::cloudflare::CloudflareAuth;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedHost {
     pub id: String,
@@ -24,6 +26,8 @@ pub struct UserPrefs {
     pub full_chroma: bool,
     pub max_bitrate_mbps: u32,
     pub max_fps: u32,
+    #[serde(default)]
+    pub update_mirror: String,
 }
 
 impl Default for UserPrefs {
@@ -35,6 +39,7 @@ impl Default for UserPrefs {
             full_chroma: false,
             max_bitrate_mbps: 25,
             max_fps: 60,
+            update_mirror: String::new(),
         }
     }
 }
@@ -49,6 +54,8 @@ pub struct AppConfig {
     pub prefs: UserPrefs,
     #[serde(default)]
     pub tailnet_state: Option<String>,
+    #[serde(default)]
+    pub cloudflare_auth: Option<CloudflareAuth>,
 }
 
 impl AppConfig {
@@ -77,6 +84,7 @@ impl AppConfig {
             saved_hosts: Vec::new(),
             prefs: UserPrefs::default(),
             tailnet_state: None,
+            cloudflare_auth: None,
         };
         let _ = cfg.save(path);
         Ok(cfg)

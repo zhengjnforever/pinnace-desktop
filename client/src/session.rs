@@ -18,13 +18,16 @@ use pinnace_ffi::codec::{
 use rand::RngCore;
 use tokio::sync::mpsc;
 
+use crate::cloudflare::{CloudflareAuth, CloudflareClient, CloudflareHost, start_ice_attempts, start_oauth_login};
 use crate::config::UserPrefs;
 use crate::media::{AudioDecoder, AudioPlayer, DecodedFrame, VideoDecoder, parse_video_packet};
+use crate::updater::{ReleaseInfo, UpdateStatus, check_latest_release, download_and_apply};
 
 #[derive(Debug, Clone)]
 pub enum ConnectTarget {
     Direct { address: String, pinned_key: Option<String> },
     Tailnet { ip: IpAddr, name: String, pinned_key: Option<String> },
+    Cloudflare { host: CloudflareHost },
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +55,18 @@ pub enum SessionCommand {
         control_url: Option<String>,
     },
     TailnetLogout,
+    // Cloudflare D1 + Realtime TURN commands
+    CloudflareLoad(CloudflareAuth),
+    CloudflareStartOAuth,
+    CloudflareSetApiToken(String),
+    CloudflareRefreshHosts,
+    CloudflareLogout,
+    // Auto-update commands
+    CheckUpdate,
+    StartUpdate {
+        release: ReleaseInfo,
+        mirror: String,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -90,6 +105,14 @@ pub enum UiEvent {
     TailnetLoggedIn { state_json: String },
     TailnetStateUpdated { status: TailnetStatus, peers: Vec<TailnetPeer> },
     TailnetError(String),
+    // Cloudflare events
+    CloudflareLoginUrl(String),
+    CloudflareAuthUpdated(Option<CloudflareAuth>),
+    CloudflareHostsUpdated { account_name: String, hosts: Vec<CloudflareHost> },
+    CloudflareError(String),
+    // Auto-update events
+    UpdateStatus(UpdateStatus),
+    ExitForUpdate,
 }
 
 pub struct SessionHandle {
@@ -214,6 +237,7 @@ async fn run_actor(
     repaint_ctx: egui::Context,
 ) {
     let mut tailnet_node: Option<Arc<TailnetNode>> = None;
+    let mut cf_state: Option<(Arc<CloudflareClient>, String, String, String)> = None; // (client, account_id, account_name, db_uuid)
     let mut tailnet_poll = tokio::time::interval(Duration::from_secs(3));
 
     loop {
@@ -283,10 +307,157 @@ async fn run_actor(
                         });
                         repaint_ctx.request_repaint();
                     }
+                    SessionCommand::CloudflareLoad(auth) => {
+                        let ev_cb = ev_tx.clone();
+                        let ctx_cb = repaint_ctx.clone();
+                        match CloudflareClient::new(auth, move |fresh| {
+                            let _ = ev_cb.send(UiEvent::CloudflareAuthUpdated(Some(fresh)));
+                            ctx_cb.request_repaint();
+                        }) {
+                            Ok(client) => {
+                                let client = Arc::new(client);
+                                match client.find_mailbox().await {
+                                    Ok((acc, db)) => {
+                                        let hosts = client.list_hosts(&acc.id, &db.uuid).await.unwrap_or_default();
+                                        let acc_name = acc.name.clone();
+                                        cf_state = Some((client, acc.id, acc.name, db.uuid));
+                                        let _ = ev_tx.send(UiEvent::CloudflareHostsUpdated { account_name: acc_name, hosts });
+                                    }
+                                    Err(e) => {
+                                        let _ = ev_tx.send(UiEvent::CloudflareError(e.to_string()));
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                let _ = ev_tx.send(UiEvent::CloudflareError(format!("初始化 Cloudflare 客户端失败: {e}")));
+                            }
+                        }
+                        repaint_ctx.request_repaint();
+                    }
+                    SessionCommand::CloudflareStartOAuth => {
+                        let ev_tx_clone = ev_tx.clone();
+                        let ctx_clone = repaint_ctx.clone();
+                        tokio::spawn(async move {
+                            let ev_url = ev_tx_clone.clone();
+                            let ctx_url = ctx_clone.clone();
+                            match start_oauth_login(move |url| {
+                                let _ = ev_url.send(UiEvent::CloudflareLoginUrl(url));
+                                ctx_url.request_repaint();
+                            })
+                            .await
+                            {
+                                Ok(auth) => {
+                                    let _ = ev_tx_clone.send(UiEvent::CloudflareAuthUpdated(Some(auth)));
+                                }
+                                Err(e) => {
+                                    let _ = ev_tx_clone.send(UiEvent::CloudflareError(e.to_string()));
+                                }
+                            }
+                            ctx_clone.request_repaint();
+                        });
+                    }
+                    SessionCommand::CloudflareSetApiToken(token) => {
+                        let trimmed = token.trim().to_owned();
+                        if trimmed.is_empty() {
+                            let _ = ev_tx.send(UiEvent::CloudflareError("请输入 Cloudflare API Token".into()));
+                        } else {
+                            let auth = CloudflareAuth::ApiToken { token: trimmed };
+                            let _ = ev_tx.send(UiEvent::CloudflareAuthUpdated(Some(auth)));
+                        }
+                        repaint_ctx.request_repaint();
+                    }
+                    SessionCommand::CloudflareRefreshHosts => {
+                        if let Some((client, acc_id, acc_name, db_uuid)) = &cf_state {
+                            match client.list_hosts(acc_id, db_uuid).await {
+                                Ok(hosts) => {
+                                    let _ = ev_tx.send(UiEvent::CloudflareHostsUpdated {
+                                        account_name: acc_name.clone(),
+                                        hosts,
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = ev_tx.send(UiEvent::CloudflareError(format!("刷新主机列表失败: {e}")));
+                                }
+                            }
+                            repaint_ctx.request_repaint();
+                        }
+                    }
+                    SessionCommand::CloudflareLogout => {
+                        if let Some((client, _, _, _)) = cf_state.take() {
+                            client.revoke().await;
+                        }
+                        let _ = ev_tx.send(UiEvent::CloudflareAuthUpdated(None));
+                        let _ = ev_tx.send(UiEvent::CloudflareHostsUpdated {
+                            account_name: String::new(),
+                            hosts: Vec::new(),
+                        });
+                        repaint_ctx.request_repaint();
+                    }
+                    SessionCommand::CheckUpdate => {
+                        let ev_tx_clone = ev_tx.clone();
+                        let ctx_clone = repaint_ctx.clone();
+                        let _ = ev_tx_clone.send(UiEvent::UpdateStatus(UpdateStatus::Checking));
+                        ctx_clone.request_repaint();
+                        tokio::spawn(async move {
+                            match check_latest_release().await {
+                                Ok(Some(rel)) => {
+                                    let _ = ev_tx_clone.send(UiEvent::UpdateStatus(UpdateStatus::Available(rel)));
+                                }
+                                Ok(None) => {
+                                    let _ = ev_tx_clone.send(UiEvent::UpdateStatus(UpdateStatus::UpToDate));
+                                }
+                                Err(e) => {
+                                    let _ = ev_tx_clone.send(UiEvent::UpdateStatus(UpdateStatus::Error(e.to_string())));
+                                }
+                            }
+                            ctx_clone.request_repaint();
+                        });
+                    }
+                    SessionCommand::StartUpdate { release, mirror } => {
+                        let ev_tx_clone = ev_tx.clone();
+                        let ctx_clone = repaint_ctx.clone();
+                        let _ = ev_tx_clone.send(UiEvent::UpdateStatus(UpdateStatus::Downloading {
+                            progress: 0.0,
+                            downloaded_mb: 0.0,
+                            total_mb: (release.asset_size as f32) / (1024.0 * 1024.0),
+                        }));
+                        ctx_clone.request_repaint();
+                        tokio::spawn(async move {
+                            let ev_prog = ev_tx_clone.clone();
+                            let ctx_prog = ctx_clone.clone();
+                            let last_report = std::sync::Mutex::new(Instant::now() - Duration::from_secs(1));
+                            let mirror_opt = (!mirror.trim().is_empty()).then_some(mirror.as_str());
+                            let res = download_and_apply(&release, mirror_opt, move |progress, downloaded_mb, total_mb| {
+                                if let Ok(mut last) = last_report.lock()
+                                    && (last.elapsed() >= Duration::from_millis(120) || progress >= 1.0)
+                                {
+                                    *last = Instant::now();
+                                    let _ = ev_prog.send(UiEvent::UpdateStatus(UpdateStatus::Downloading {
+                                        progress,
+                                        downloaded_mb,
+                                        total_mb,
+                                    }));
+                                    ctx_prog.request_repaint();
+                                }
+                            })
+                            .await;
+                            match res {
+                                Ok(()) => {
+                                    let _ = ev_tx_clone.send(UiEvent::UpdateStatus(UpdateStatus::Installing));
+                                    let _ = ev_tx_clone.send(UiEvent::ExitForUpdate);
+                                }
+                                Err(e) => {
+                                    let _ = ev_tx_clone.send(UiEvent::UpdateStatus(UpdateStatus::Error(e.to_string())));
+                                }
+                            }
+                            ctx_clone.request_repaint();
+                        });
+                    }
                     SessionCommand::Connect { target, viewport, prefs } => {
                         let result = run_connection(
                             &identity,
                             tailnet_node.as_ref(),
+                            cf_state.as_ref(),
                             target,
                             viewport,
                             prefs,
@@ -314,10 +485,21 @@ struct PasskeyState {
     host_commitment: Option<Vec<u8>>,
 }
 
+struct AbortOnDrop(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for h in &self.0 {
+            h.abort();
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_connection(
     identity: &Identity,
     tailnet_node: Option<&Arc<TailnetNode>>,
+    cf_state: Option<&(Arc<CloudflareClient>, String, String, String)>,
     target: ConnectTarget,
     viewport: (u32, u32),
     prefs: UserPrefs,
@@ -329,6 +511,7 @@ async fn run_connection(
     let (display_target, pinned_key) = match &target {
         ConnectTarget::Direct { address, pinned_key } => (address.clone(), pinned_key.clone()),
         ConnectTarget::Tailnet { ip, name, pinned_key } => (format!("{name} ({ip})"), pinned_key.clone()),
+        ConnectTarget::Cloudflare { host } => (format!("{} (Cloudflare)", host.name), Some(host.key.clone())),
     };
     let _ = ev_tx.send(UiEvent::Connecting(display_target.clone()));
     repaint_ctx.request_repaint();
@@ -338,7 +521,9 @@ async fn run_connection(
         None => AcceptedKeys::Any,
     };
     let tls_cfg = tls::client_config(identity, accepted).context("构建 TLS 配置失败")?;
-    let paths = Paths::new(tls_cfg).context("初始化传输端点失败")?;
+    let paths = Arc::new(Paths::new(tls_cfg).context("初始化传输端点失败")?);
+    let mut _ice_guard = AbortOnDrop(Vec::new());
+    let mut connect_timeout = Duration::from_secs(12);
 
     let saved_address = match &target {
         ConnectTarget::Direct { address, .. } => {
@@ -354,11 +539,29 @@ async fn run_connection(
             }
             format!("{ip}:{PORT}")
         }
+        ConnectTarget::Cloudflare { host } => {
+            let (client, acc_id, _, db_uuid) = cf_state
+                .ok_or_else(|| anyhow!("请先登录 Cloudflare 账号"))?;
+            _ice_guard.0 = start_ice_attempts(
+                Arc::clone(client),
+                acc_id.clone(),
+                db_uuid.clone(),
+                identity.key().to_owned(),
+                host.clone(),
+                Arc::clone(&paths),
+            )
+            .await?;
+            connect_timeout = Duration::from_secs(45);
+            host.addresses
+                .first()
+                .cloned()
+                .unwrap_or_else(|| format!("cloudflare:{}", &host.key[..8.min(host.key.len())]))
+        }
     };
 
-    let mut conn: Connection = tokio::time::timeout(Duration::from_secs(12), paths.connect())
+    let mut conn: Connection = tokio::time::timeout(connect_timeout, paths.connect())
         .await
-        .map_err(|_| anyhow!("连接超时，请检查目标 IP/端口或防火墙"))?
+        .map_err(|_| anyhow!("连接超时，请检查目标 Mac 是否在线或网络防火墙设置"))?
         .map_err(|e| anyhow!("连接失败: {e}"))?;
 
     let peer_key = conn.peer_key().to_owned();
