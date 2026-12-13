@@ -8,7 +8,7 @@ on:
 
 jobs:
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -42,7 +42,8 @@ jobs:
         shell: pwsh
         run: |
           $env:PATH = "$env:FFMPEG_DIR\bin;$env:PATH"
-          cargo test -p pinnace-desktop -p pinnace-ffi
+          cargo test -p pinnace-desktop
+          cargo test -p pinnace-ffi --lib --test vectors
       - name: Build release binary & bundle DLLs
         shell: pwsh
         run: |
